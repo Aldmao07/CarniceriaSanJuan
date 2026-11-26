@@ -1,0 +1,17 @@
+CARNICERÍA SAN JUAN + MONGODB ATLAS
+====================================
+1) Crea un clúster gratuito en https://cloud.mongodb.com/ y un usuario de base de datos.
+2) Network Access -> Add Current IP Address.
+3) Connect -> Drivers -> Node.js -> copia la dirección mongodb+srv://...
+4) Copia servidor/.env.example a servidor/.env y llena MONGODB_URI, JWT_SECRET (32+ caracteres), ADMIN_EMAIL y ADMIN_PASSWORD.
+5) En terminal 1 desde servidor/: npm install ; npm run seed ; npm start
+6) Prueba http://localhost:3001/api/health y http://localhost:3001/api/productos
+7) Averigua IP de tu PC con ipconfig (IPv4), por ejemplo 192.168.1.100.
+8) En la raíz, copia .env.example a .env y cambia la IP de EXPO_PUBLIC_API_URL por la de tu PC.
+9) En terminal 2 desde la raíz: npm install ; npx expo start --clear --lan
+10) En Chrome presiona w si la terminal lo ofrece; en Expo Go usa QR.
+
+NO publiques ningún .env, ni compartas contraseñas MongoDB o JWT_SECRET.
+La API local debe seguir ejecutándose para que funcione la app.
+El túnel de Expo no publica la API en Internet: para probar en el teléfono usa la misma Wi-Fi o despliega la API con HTTPS.
+Los tokens se guardan solamente en memoria: al recargar/iniciar se requiere volver a entrar.
