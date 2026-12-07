@@ -110,12 +110,44 @@ app.patch('/api/productos/:id/stock', autenticar, administrador, ruta(async (req
   res.json({ mensaje: 'Existencia actualizada.' });
 }));
 
+// El ticket usa los importes definitivos del pedido, no los del carrito.
+function ticketDePedido(pedido, nombreAlternativo = 'Cliente') {
+  return {
+    id: String(pedido._id),
+    folio: String(pedido._id).toUpperCase(),
+    cliente: pedido.cliente || nombreAlternativo,
+    creadoEn: pedido.creadoEn,
+    estado: pedido.estado,
+    productos: pedido.productos.map((p) => ({
+      productoId: String(p.productoId), nombre: p.nombre, kg: p.kg,
+      unidad: p.unidad || 'kg', precio: p.precio, subtotal: p.subtotal,
+    })),
+    total: pedido.total,
+  };
+}
+
+// Cada usuario puede consultar únicamente sus propios pedidos, incluso antiguos.
+app.get('/api/pedidos', autenticar, ruta(async (req, res) => {
+  const usuarioId = objetoId(req.usuario.id);
+  if (!usuarioId) return error(res, 401, 'Sesión inválida.');
+  const usuario = await db().collection('usuarios').findOne({ _id: usuarioId }, { projection: { nombre: 1 } });
+  if (!usuario) return error(res, 401, 'La cuenta ya no existe.');
+  const pedidos = await db().collection('pedidos').find({ usuarioId })
+    .sort({ creadoEn: -1, _id: -1 }).limit(50).toArray();
+  res.set('Cache-Control', 'no-store');
+  res.json(pedidos.map((p) => ticketDePedido(p, usuario.nombre)));
+}));
+
 app.post('/api/pedidos', autenticar, ruta(async (req, res) => {
+  const usuarioId = objetoId(req.usuario.id);
+  if (!usuarioId) return error(res, 401, 'Sesión inválida.');
+  const usuario = await db().collection('usuarios').findOne({ _id: usuarioId }, { projection: { nombre: 1 } });
+  if (!usuario) return error(res, 401, 'La cuenta ya no existe.');
   const items = req.body?.items;
   if (!Array.isArray(items) || items.length < 1 || items.length > 40) return error(res, 400, 'El pedido debe tener productos.');
   const vistos = new Set();
   for (const item of items) {
-    if (!objetoId(item.productoId) || !Number.isFinite(item.kg) || item.kg < 0.5 || (item.kg * 2) % 1 !== 0 || vistos.has(item.productoId)) {
+    if (!item || !objetoId(item.productoId) || !Number.isFinite(item.kg) || item.kg < 0.5 || (item.kg * 2) % 1 !== 0 || vistos.has(item.productoId)) {
       return error(res, 400, 'Hay productos o cantidades inválidas.');
     }
     vistos.add(item.productoId);
@@ -136,16 +168,16 @@ app.post('/api/pedidos', autenticar, ruta(async (req, res) => {
         );
         if (!producto) throw Object.assign(new Error('No hay inventario suficiente para uno de los productos.'), { status: 409 });
         const subtotal = Math.round(producto.precio * item.kg * 100) / 100;
-        detalle.push({ productoId: producto._id, nombre: producto.nombre, kg: item.kg, precio: producto.precio, subtotal });
+        detalle.push({ productoId: producto._id, nombre: producto.nombre, kg: item.kg, unidad: producto.unidad || 'kg', precio: producto.precio, subtotal });
         total += subtotal;
       }
       total = Math.round(total * 100) / 100;
-      const resultado = await db().collection('pedidos').insertOne({
-        usuarioId: new ObjectId(req.usuario.id), productos: detalle, total, estado: 'pendiente', creadoEn: new Date(),
-      }, { session });
-      respuesta = { id: String(resultado.insertedId), total, estado: 'pendiente' };
+      const pedido = { usuarioId, cliente: usuario.nombre, productos: detalle, total, estado: 'pendiente', creadoEn: new Date() };
+      const resultado = await db().collection('pedidos').insertOne(pedido, { session });
+      respuesta = ticketDePedido({ ...pedido, _id: resultado.insertedId });
     });
   } finally { await session.endSession(); }
+  res.set('Cache-Control', 'no-store');
   res.status(201).json(respuesta);
 }));
 

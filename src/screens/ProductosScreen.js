@@ -5,7 +5,7 @@
 // cantidad (kg) y carrito local. Reemplaza productos.php + js/productos.js.
 // =============================================================================
 
-import React, { useState, useMemo, useCallback, useLayoutEffect } from 'react';
+import React, { useState, useMemo, useCallback, useLayoutEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -16,6 +16,7 @@ import {
   Image,
   Modal,
   Alert,
+  ActivityIndicator,
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,8 +24,10 @@ import { Ionicons } from '@expo/vector-icons';
 import { COLORS, SPACING, RADIUS, SHADOW } from '../theme/colors';
 import { formatoMXN } from '../data/productosMock';
 import { useFocusEffect } from '@react-navigation/native';
-import { listarProductos, enviarPedido } from '../api/cliente';
+import { listarProductos, enviarPedido, listarMisPedidos } from '../api/cliente';
 import { adaptarProducto } from '../api/imagenes';
+import TicketPedido from '../components/TicketPedido';
+import { fechaTicket } from '../utils/ticket';
 
 // Incremento de cantidad: en carnicería se vende por peso, usamos pasos de 0.5 kg
 const PASO_KG = 0.5;
@@ -112,6 +115,23 @@ export default function ProductosScreen({ navigation }) {
   // Carrito como objeto { [idProducto]: cantidadKg } para búsquedas O(1)
   const [carrito, setCarrito] = useState({});
   const [verCarrito, setVerCarrito] = useState(false);
+  const [enviando, setEnviando] = useState(false);
+  const bloqueoPedido = useRef(false);
+  const [ticket, setTicket] = useState(null);
+  const [verHistorial, setVerHistorial] = useState(false);
+  const [historial, setHistorial] = useState([]);
+  const [cargandoHistorial, setCargandoHistorial] = useState(false);
+  const [errorHistorial, setErrorHistorial] = useState('');
+
+  const abrirHistorial = useCallback(async () => {
+    setHistorial([]);
+    setErrorHistorial('');
+    setVerHistorial(true);
+    setCargandoHistorial(true);
+    try { setHistorial(await listarMisPedidos()); }
+    catch (e) { setErrorHistorial(e.message); }
+    finally { setCargandoHistorial(false); }
+  }, []);
 
   useFocusEffect(useCallback(() => {
     let activo = true;
@@ -175,19 +195,28 @@ export default function ProductosScreen({ navigation }) {
 
   const confirmarPedido = async () => {
     const items = Object.entries(carrito).map(([productoId, kg]) => ({ productoId, kg }));
-    if (!items.length) return;
+    if (!items.length || bloqueoPedido.current) return;
+    bloqueoPedido.current = true;
+    setEnviando(true);
     try {
       const pedido = await enviarPedido(items);
-      const mensaje = `Pedido registrado. Total: ${formatoMXN(pedido.total)}.`;
-      if (Platform.OS === 'web') window.alert(mensaje);
-      else Alert.alert('Pedido registrado', mensaje);
       setCarrito({});
       setVerCarrito(false);
-      const datos = await listarProductos();
-      setProductos(datos.map(adaptarProducto));
+      // Una respuesta antigua de la API aún permite confirmar la compra.
+      if (Array.isArray(pedido.productos)) setTicket(pedido);
+      else {
+        const mensaje = `Pedido registrado. Total: ${formatoMXN(pedido.total)}. El servidor todavía no devuelve el ticket.`;
+        if (Platform.OS === 'web') window.alert(mensaje);
+        else Alert.alert('Pedido registrado', mensaje);
+      }
+      // Un fallo al recargar el catálogo no significa que el pedido haya fallado.
+      listarProductos().then((datos) => setProductos(datos.map(adaptarProducto))).catch(() => {});
     } catch (error) {
       if (Platform.OS === 'web') window.alert(error.message);
-      else Alert.alert('No se pudo guardar el pedido', error.message);
+      else Alert.alert('No se pudo confirmar el pedido', error.message);
+    } finally {
+      bloqueoPedido.current = false;
+      setEnviando(false);
     }
   };
 
@@ -195,7 +224,12 @@ export default function ProductosScreen({ navigation }) {
   useLayoutEffect(() => {
     navigation.setOptions({
       headerRight: () => (
-        <TouchableOpacity onPress={() => setVerCarrito(true)} style={{ paddingHorizontal: SPACING.sm }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <TouchableOpacity onPress={abrirHistorial} accessibilityLabel="Mis tickets" style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+            <Ionicons name="receipt-outline" size={22} color="#fff" />
+            <Text style={{ color: '#fff', fontWeight: '600' }}>Mis tickets</Text>
+          </TouchableOpacity>
+        <TouchableOpacity onPress={() => setVerCarrito(true)} accessibilityLabel="Carrito" style={{ paddingHorizontal: SPACING.sm }}>
           <Ionicons name="cart" size={24} color="#fff" />
           {totalArticulos > 0 && (
             <View style={styles.badge}>
@@ -203,9 +237,10 @@ export default function ProductosScreen({ navigation }) {
             </View>
           )}
         </TouchableOpacity>
+        </View>
       ),
     });
-  }, [navigation, totalArticulos]);
+  }, [navigation, totalArticulos, abrirHistorial]);
 
   // renderItem envuelto en useCallback para no recrearlo en cada render
   const renderItem = useCallback(
@@ -282,12 +317,12 @@ export default function ProductosScreen({ navigation }) {
       )}
 
       {/* ---------- Modal del carrito (bottom sheet) ---------- */}
-      <Modal visible={verCarrito} animationType="slide" transparent onRequestClose={() => setVerCarrito(false)}>
+      <Modal visible={verCarrito} animationType="slide" transparent onRequestClose={() => { if (!enviando) setVerCarrito(false); }}>
         <View style={styles.modalFondo}>
           <View style={styles.modalHoja}>
             <View style={styles.modalCabecera}>
               <Text style={styles.modalTitulo}>Tu carrito</Text>
-              <TouchableOpacity onPress={() => setVerCarrito(false)}>
+              <TouchableOpacity disabled={enviando} onPress={() => setVerCarrito(false)}>
                 <Ionicons name="close" size={26} color={COLORS.texto} />
               </TouchableOpacity>
             </View>
@@ -308,7 +343,7 @@ export default function ProductosScreen({ navigation }) {
                       </Text>
                     </View>
                     <Text style={styles.itemSubtotal}>{formatoMXN(p.precio * kg)}</Text>
-                    <TouchableOpacity onPress={() => quitarDelCarrito(id)} style={{ marginLeft: SPACING.sm }}>
+                    <TouchableOpacity disabled={enviando} onPress={() => quitarDelCarrito(id)} style={{ marginLeft: SPACING.sm }}>
                       <Ionicons name="trash-outline" size={20} color={COLORS.peligro} />
                     </TouchableOpacity>
                   </View>
@@ -323,15 +358,45 @@ export default function ProductosScreen({ navigation }) {
             <Text style={styles.nota}>* El importe final puede variar según el peso exacto del corte.</Text>
 
             <TouchableOpacity
-              style={[styles.botonConfirmar, totalArticulos === 0 && styles.botonDeshabilitado]}
+              style={[styles.botonConfirmar, (totalArticulos === 0 || enviando) && styles.botonDeshabilitado]}
               onPress={confirmarPedido}
-              disabled={totalArticulos === 0}
+              disabled={totalArticulos === 0 || enviando}
             >
-              <Text style={styles.botonConfirmarTexto}>Confirmar pedido</Text>
+              <Text style={styles.botonConfirmarTexto}>{enviando ? 'Registrando pedido…' : 'Confirmar pedido'}</Text>
             </TouchableOpacity>
           </View>
         </View>
       </Modal>
+
+      <Modal visible={verHistorial} animationType="slide" transparent onRequestClose={() => setVerHistorial(false)}>
+        <View style={styles.modalFondo}>
+          <View style={styles.modalHoja}>
+            <View style={styles.modalCabecera}>
+              <Text style={styles.modalTitulo}>Mis tickets</Text>
+              <TouchableOpacity onPress={() => setVerHistorial(false)} accessibilityLabel="Cerrar historial">
+                <Ionicons name="close" size={26} color={COLORS.texto} />
+              </TouchableOpacity>
+            </View>
+            {cargandoHistorial ? <ActivityIndicator color={COLORS.primario} /> : errorHistorial ? (
+              <Text style={styles.vacioTexto}>{errorHistorial}</Text>
+            ) : (
+              <FlatList data={historial} keyExtractor={(item) => item.id}
+                ListEmptyComponent={<Text style={styles.vacioTexto}>Todavía no tienes pedidos.</Text>}
+                renderItem={({ item }) => (
+                  <TouchableOpacity style={styles.itemCarrito} onPress={() => { setVerHistorial(false); setTicket(item); }}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.itemNombre}>Folio: {item.folio}</Text>
+                      <Text style={styles.itemDetalle}>{fechaTicket(item.creadoEn)} · {item.estado}</Text>
+                    </View>
+                    <Text style={styles.itemSubtotal}>{formatoMXN(item.total)}</Text>
+                    <Ionicons name="chevron-forward" size={20} color={COLORS.primario} />
+                  </TouchableOpacity>
+                )} />
+            )}
+          </View>
+        </View>
+      </Modal>
+      <TicketPedido ticket={ticket} onCerrar={() => setTicket(null)} />
     </SafeAreaView>
   );
 }

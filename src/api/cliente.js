@@ -35,3 +35,5 @@ export const editarProducto = (id, datos) => solicitar(`/api/productos/${encodeU
 export const borrarProducto = (id) => solicitar(`/api/productos/${encodeURIComponent(id)}`, { method: 'DELETE' });
 export const modificarStock = (id, delta) => solicitar(`/api/productos/${encodeURIComponent(id)}/stock`, { method: 'PATCH', body: { delta } });
 export const enviarPedido = (items) => solicitar('/api/pedidos', { method: 'POST', body: { items } });
+
+export const listarMisPedidos = () => solicitar('/api/pedidos');
